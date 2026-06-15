@@ -1,0 +1,26 @@
+﻿# Dataset files (too large for git)
+graphrec/data/
+
+# Conda environment
+.conda/
+
+# Python virtual environment
+graphrec/env/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Model checkpoints and generated visual data
+graphrec/notebook/best_model.pth
+graphrec/notebook/saved_visual_data_ciaodvd/
+graphrec/notebook/saved_visual_data_epinions/
+
+# LaTeX build output
+tex/output/
+
+# macOS artifacts
+.DS_Store
+
+# Python cache
+__pycache__/
+*.pyc

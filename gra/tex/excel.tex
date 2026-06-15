@@ -1,0 +1,30 @@
+\documentclass[UTF8]{ctexart}
+
+\usepackage{booktabs}
+
+\begin{document}
+
+\begin{table}[htbp]
+\centering
+\caption{两个数据集性能对比表}
+\label{tab:dataset_compare}
+
+\renewcommand{\arraystretch}{1.2}
+
+\begin{tabular}{lcc}
+\toprule
+\textbf{评价指标} & \textbf{CiaoDVD} & \textbf{Epinions} \\
+\midrule
+MSE      & 0.2178 & \textbf{0.0170} \\
+RMSE     & 0.4667 & \textbf{0.1304} \\
+MAE      & 0.2531 & \textbf{0.0587} \\
+NDCG@5   & \textbf{1.0000} & 0.9346 \\
+NDCG@10  & \textbf{1.0000} & 0.9340 \\
+NDCG@20  & \textbf{1.0000} & 0.9204 \\
+\bottomrule
+\end{tabular}
+
+\end{table}
+
+\end{document}
+

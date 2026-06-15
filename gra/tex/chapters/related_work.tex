@@ -1,0 +1,24 @@
+% chapters/related_work.tex
+
+\section{相关工作} 
+\justifying % 确保本章正文从左对齐/两端对齐开始
+
+\subsection{推荐系统演进史} 
+推荐系统旨在解决信息过载问题。早期的研究主要集中在协同过滤（Collaborative Filtering, CF）技术上。
+
+\subsubsection{协同过滤技术} 
+基于邻域的协同过滤分为基于用户（User-based）和基于物品（Item-based）两种路径。基于用户的 CF 假设兴趣相似的用户在未来也会有相似的偏好...
+
+\subsubsection{矩阵分解模型}
+随着数据稀疏性的增加，矩阵分解（Matrix Factorization, MF）通过将评分矩阵分解为用户和物品的低维隐含向量，显著提升了预测精度...
+
+\subsection{社交推荐系统}
+社交推荐通过引入社会化信息来缓解冷启动问题。其理论基础源于社会学中的“社交同质性”（Social Homophily）...
+
+\subsection{图神经网络在推荐中的应用}
+\subsubsection{消息传递机制}
+图神经网络（GNN）的核心在于消息传递（Message Passing）。对于节点 $v$，其状态更新过程可以表示为：
+\begin{equation}
+    h_v^{(l+1)} = \sigma \left( \sum_{u \in \mathcal{N}(v)} \frac{1}{c_{vu}} W^{(l)} h_u^{(l)} \right)
+\end{equation}
+其中，$\mathcal{N}(v)$ 表示节点的邻域集合。

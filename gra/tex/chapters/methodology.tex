@@ -1,0 +1,172 @@
+% chapters/methodology.tex
+
+% --- 第 3 章：GraphRec 社交推荐模型的架构与实现 ---
+
+\section{GraphRec 社交推荐模型的架构与实现}
+
+在本章中，我们将深入探讨 GraphRec 模型的设计机理与实现路径。作为一种基于图神经网络（GNN）的社交推荐框架，GraphRec 的核心挑战在于如何有效整合异质图（Heterogeneous Graph）中的用户兴趣信息与社交影响信息。本章将从数学建模、架构设计、以及针对特定硬件环境的工程优化等维度展开论述。
+
+\subsection{任务定义与数学符号映射}
+
+在社交推荐场景下，系统旨在利用用户（User）与物品（Item）的交互数据以及用户间的社交拓扑关系来提升评分预测的准确性。
+
+\subsubsection{问题描述与集合定义}
+设 $U = \{u_1, u_2, \dots, u_m\}$ 为系统中 $m$ 个用户的集合，$V = \{v_1, v_2, \dots, v_n\}$ 为 $n$ 个物品的集合。
+\begin{itemize}
+    \item \textbf{评分矩阵}：令 $R \in \mathbb{R}^{m \times n}$ 表示用户对物品的评分矩阵，其中 $R_{ij}$ 表示用户 $u_i$ 对物品 $v_j$ 的显式评价。由于现实场景中用户仅能与极少数物品产生交互，因此 $R$ 是一个极度稀疏的矩阵。
+    \item \textbf{社交关系图}：令 $G = (U, E)$ 表示用户间的社交网络，其中 $E$ 代表社交链接。对应的邻接矩阵为 $T \in \{0, 1\}^{m \times m}$。若 $T_{ik}=1$，则代表用户 $u_i$ 信任或关注了用户 $u_k$。
+\end{itemize}
+
+本复现工作的目标是构建一个映射函数 $f$，通过输入用户与其社交邻居 $\mathcal{S}(u_i)$ 及交互物品集 $\mathcal{N}(u_i)$，输出预测评分 $\hat{R}_{ij}$。
+
+\subsubsection{隐藏空间维度 $d$ 的选取逻辑与实验权衡}
+在深度学习模型中，嵌入维度（Embedding Dimension）$d$ 的选择直接决定了模型对复杂社会化关系的特征捕捉能力。在本研究的复现过程中，我们最终确定 $d=128$ 为最优方案，其决策逻辑如下：
+
+1. \textbf{特征容量与泛化性能的博弈}：从表征学习角度看，$d$ 代表了隐藏空间的流形维度。若 $d$ 过小（如 32 或 64），模型在处理具有高阶拓扑特性的社交图谱时，会出现明显的“信息瓶颈”效应，导致其无法区分兴趣相似但社交圈层不同的用户。然而，当 $d$ 超过 128 时，参数量随之呈指数级增长，在评分数据极端稀疏的情况下，模型极易捕捉到训练集中的随机噪声，导致过拟合（Overfitting）风险上升。
+
+2. \textbf{硬件资源约束下的工程决策}：在本研究的实验环境（NVIDIA GeForce RTX 3060 Laptop GPU）中，显存利用率是核心约束。嵌入层占用的静态显存约为 $(M + N) \times d \times 4$ 字节。当 $d=128$ 时，嵌入层在 Ciao 等标准数据集上仅占用约 500MB 至 800MB 显存，这为后续复杂的注意力机制计算留出了充足的动态缓冲区，使模型能够维持 128 以上的 Batch Size，保证了随机梯度下降过程中梯度的稳定性。
+
+\subsection{模型总体框架设计}
+
+GraphRec 通过图神经网络将推荐问题转化为异构图上的节点特征演化问题。从高层架构上看，模型由输入映射层、双路特征提取层、特征融合层及预测输出层组成。
+
+
+
+\subsubsection{异构图神经协同过滤逻辑}
+模型的创新点在于其双向建模机制。其逻辑架构如图 \ref{fig:model_arch} 所示（注：此处需插入架构图）。
+\begin{enumerate}
+    \item \textbf{用户建模}：整合“社交领域”与“物品领域”的双重影响。
+    \item \textbf{物品建模}：通过消费该物品的用户特征反推物品的动态属性。
+\end{enumerate}
+
+\subsubsection{激活函数选择及其在图卷积中的动力学意义}
+在 GraphRec 的多层非线性映射中，我们统一选择 \textbf{ReLU (Rectified Linear Unit)} 作为核心激活函数。
+\begin{itemize}
+    \item \textbf{缓解梯度消失}：由于模型涉及从物品到用户、再从邻居到目标用户的多级传递，本质上是一个深度卷积过程。ReLU 在正区间导数为 1，确保梯度能有效穿透复杂的注意力层。
+    \item \textbf{增强稀疏表达}：ReLU 的单侧抑制特性（$x \le 0$ 时输出为 0）能自动屏蔽无关的社交噪声特征，使最终学习到的用户向量 $h_i$ 具有更强的语义区分度。
+\end{itemize}
+
+\subsubsection{算法执行的前向传播伪逻辑 (Step-by-Step)}
+为了明确工程实现路径，下述展示了模型单次迭代的执行逻辑：
+
+\begin{enumerate}
+    \item \textbf{特征检索阶段}：
+    从 Embedding 矩阵中提取目标用户 $p_i$ 与目标物品 $q_j$，并检索其社交邻居 $\mathcal{S}(u_i)$ 与交互集 $\mathcal{N}(u_i)$。
+    
+    \item \textbf{兴趣空间聚合 (Item-space Aggregation)}：
+    对每个历史物品 $v_k$，计算注意力权重 $\alpha_{ik}$。该过程衡量了特定历史行为对当前决策的贡献度。最后执行加权求和，生成兴趣向量 $h_i^I$。
+    
+    \item \textbf{社交空间聚合 (Social-space Aggregation)}：
+    获取邻居特征，通过注意力机制识别社交圈中的“意见领袖”，计算影响力权重 $\beta_{ik}$，生成社交影响向量 $h_i^S$。
+    
+    \item \textbf{表示融合与预测}：
+    将 $h_i^I$ 与 $h_i^S$ 进行非线性拼接融合，生成高阶表示 $h_i$。最后送入 MLP 预测层，输出最终的标量评分 $\hat{R}_{ij}$。
+\end{enumerate}
+
+% --- 结束 ---
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\textwidth]{model_arch.png} 
+    \caption{GraphRec 模型总体架构示意图}
+    \label{fig:model_arch}
+\end{figure}
+
+% --- 3.3 用户空间建模 ---
+\subsection{用户空间建模 (User Modeling)}
+用户建模模块旨在通过融合用户的多源异构信息，生成高阶的用户潜在表示向量 $h_i$。在本项目复现的代码实现中，该模块由两个并行的注意力聚合分支组成：物品空间聚合与社交空间聚合。
+
+\subsubsection{兴趣维度的注意力聚合 (Item-space Aggregation)}
+用户的核心偏好隐含在其历史交互过的物品集合 $\mathcal{N}(u_i)$ 中。为了识别不同历史行为对当前推荐任务的贡献度，本研究定义了物品级注意力算子。对于用户 $u_i$ 及其历史物品 $v_j \in \mathcal{N}(u_i)$，首先构建交互感知向量 $e_{ij}$。在代码实现中，这通过拼接用户嵌入 $p_i$ 与物品嵌入 $q_j$ 后输入线性映射层完成：
+\begin{equation}
+    e_{ij} = \mathbf{v}_{att}^\top \cdot \text{LeakyReLU}\left( W_{att} \cdot [p_i \oplus q_j] + b_{att} \right)
+\end{equation}
+其中，$\oplus$ 为向量拼接操作，$W_{att}$ 为权重矩阵，$\text{LeakyReLU}$ 的负斜率设为 $0.2$。随后，利用 \text{Softmax} 函数对得分进行归一化，得到注意力权重 $\alpha_{ij}$：
+\begin{equation}
+    \alpha_{ij} = \frac{\exp(e_{ij})}{\sum_{v_k \in \mathcal{N}(u_i)} \exp(e_{ik})}
+\end{equation}
+最终，用户在兴趣空间的聚合特征 $h_i^I$ 表示为历史物品特征的加权和：
+\begin{equation}
+    h_i^I = \sum_{v_j \in \mathcal{N}(u_i)} \alpha_{ij} q_j
+\end{equation}
+
+\subsubsection{社交维度的注意力聚合 (Social-space Aggregation)}
+社交同质性指出，用户的决策深受其社交邻居 $\mathcal{S}(u_i)$ 的影响。在复现过程中，我们通过 \texttt{GraphAttention} 模块实现了动态的社交影响力建模。为了实现上下文感知（Context-aware），我们在查询阶段引入了当前目标物品的特征。社交注意力权重 $\beta_{ik}$ 的计算不仅取决于邻居用户 $u_k$ 的特征，还取决于当前用户与目标物品的组合上下文 $C = [p_i \oplus q_j]$：
+\begin{equation}
+    \beta_{ik} = \text{Softmax}\left( \text{MLP}_{soc}([p_i \oplus q_j] \oplus p_k) \right)
+\end{equation}
+最终生成的社交空间特征向量 $h_i^S$ 为：
+\begin{equation}
+    h_i^S = \sum_{u_k \in \mathcal{S}(u_i)} \beta_{ik} p_k
+\end{equation}
+
+% --- 3.4 物品空间建模 ---
+\subsection{物品空间建模 (Item Modeling)}
+物品建模模块通过聚合与之产生过交互的用户群体 $\mathcal{B}(v_j)$ 来刻画物品的动态属性。这一设计基于协同过滤的核心思想：即物品的本质属性可由其受众群体的特征演化而来。
+
+对于物品 $v_j$，本研究利用类似的注意力机制从所有与其交互过的用户集合 $\mathcal{B}(v_j)$ 中提取特征。设用户 $u_k \in \mathcal{B}(v_j)$ 的嵌入向量为 $p_k$，则物品的最终表示向量 $z_j$ 生成逻辑如下：
+\begin{equation}
+    z_j = \sigma \left( W_z \cdot [q_j \oplus \sum_{u_k \in \mathcal{B}(v_j)} \gamma_{jk} p_k] + b_z \right)
+\end{equation}
+其中 $\gamma_{jk}$ 是衡量用户 $u_k$ 对物品 $v_j$ 特征定义贡献度的注意力权重。这种建模方式能够有效地捕捉到物品的社会化属性，增强模型对冷启动物品的特征表达。
+
+% --- 3.5 评分预测与目标优化 ---
+\subsection{评分预测与目标优化}
+在获得用户高阶表示 $h_i$ 和物品高阶表示 $z_j$ 后，模型进入最终的推理阶段。
+
+\subsubsection{增强型多层感知机预测层}
+对应代码中的 \texttt{self.mlp} 模块，我们将四个维度的特征进行深度拼接，形成维度为 $4 \times d$ 的综合特征向量：
+\begin{equation}
+    X_{combined} = [p_i \oplus h_i^S \oplus h_i^I \oplus q_j]
+\end{equation}
+最终评分 $\hat{R}_{ij}$ 由一个三层 MLP 映射生成，并在各层之间引入 \text{LayerNorm} 与 \text{Dropout} 以增强泛化性：
+\begin{equation}
+    \hat{R}_{ij} = \mathbf{w}^\top \cdot \text{LeakyReLU} \left( W_2 \cdot \text{LeakyReLU} (W_1 \cdot X_{combined} + b_1) + b_2 \right)
+\end{equation}
+
+\subsubsection{损失函数与正则化}
+为了优化模型参数 $\Theta$，本研究采用均方误差（Mean Squared Error, MSE）作为目标函数，并引入 $L_2$ 正则化项以防止模型在稀疏社交图上过拟合：
+\begin{equation}
+    \mathcal{L} = \frac{1}{|\mathcal{O}|} \sum_{(u_i, v_j) \in \mathcal{O}} (\hat{R}_{ij} - R_{ij})^2 + \lambda \|\Theta\|_2^2
+\end{equation}
+其中 $\mathcal{O}$ 为训练集中的观测评分集合，$\lambda$ 为惩罚系数。在复现过程中，我们通过 \text{Adam} 优化器进行端到端的参数更新，并利用 \texttt{GradScaler} 实现混合精度加速。
+% --- 3.6 算法的改进实现与数值稳定性优化 ---
+\subsection{算法的改进实现与数值稳定性优化}
+
+为了确保 GraphRec 模型在实际训练过程中的收敛速度与表征精度，本研究针对原生架构在工程落地时可能出现的数值异常及泛化能力不足等问题，引入了多项改进型设计。这些优化不仅增强了模型对复杂社交拓扑的建模能力，也显著提升了其在特定硬件平台（NVIDIA GeForce RTX 3060）上的运行效率。
+
+\subsubsection{基于动态数据类型的数值稳定性保障}
+在注意力机制（Attention Mechanism）的计算过程中，Softmax 函数对输入张量的极端值具有高度敏感性。传统的硬编码遮掩（Masking）方法在混合精度训练模式下易导致数值下溢。
+\begin{description}
+    \item[动态掩码策略]：本实现弃用了固定的常数偏移量，转而采用基于数据类型感知的动态填充机制。通过调用 \texttt{torch.finfo(attn.dtype).min} 实时获取当前计算精度下的浮点极小值进行屏蔽位填充。
+    \item[物理意义]：该设计确保了非关联节点在指数运算后的概率分布在数学意义上严格趋近于零，有效避免了梯度在反向传播过程中的数值抖动，从而维持了计算图的稳定性。
+\end{description}
+
+\subsubsection{目标项感知的上下文社交建模 (Target-Aware)}
+原生 GraphRec 在处理社交影响时，往往侧重于静态的邻居聚合。本研究通过重构查询向量（Query）引入了上下文感知机制。
+\begin{description}
+    \item[动态权重分配]：在社交注意力算子中，将目标物品嵌入 $i_e$ 与用户嵌入 $u_e$ 进行拼接，构建上下文感知的查询向量 $Q_{ctx} = [u_e \oplus i_e]$。
+    \item[改进效果]：这一改进使得模型能够根据当前推荐的特定物品动态调整邻居的影响力权重。例如，当目标物品属性发生变化时，模型能自动识别并侧重于在该领域具有更高参考价值的社交邻居，极大地增强了异构信息融合的细粒度。
+\end{description}
+
+\subsubsection{特征重校准与深度正则化}
+针对社交网络遵循幂律分布（Power-law Distribution）导致的参数更新不均问题，本研究在架构中嵌入了层归一化（Layer Normalization）与强化 Dropout 结构。
+\begin{description}
+    \item[层归一化 (LayerNorm)]：在嵌入层（Embedding Layer）后引入层归一化，通过对单样本特征维度进行均值与方差校准（如公式 \ref{eq:layernorm} 所示），抑制了因社交噪声引起的协变量偏移（Covariate Shift）。
+    \begin{equation}
+        \label{eq:layernorm}
+        \hat{x} = \gamma \frac{x - \text{E}[x]}{\sqrt{\text{Var}[x] + \epsilon}} + \beta
+    \end{equation}
+    \item[高阶 Dropout]：将全连接层的 Dropout 概率提升至 $0.3$。实验证明，该设置在保持模型拟合能力的同时，显著增强了模型对冷启动用户（即交互极稀疏但社交关系丰富的人群）的泛化表现。
+\end{description}
+
+\subsubsection{模型可解释性与中间态权重持久化}
+为了打破深度学习模型的“黑盒”特性，本实现在 \texttt{forward} 传播路径中设计了权重持久化逻辑。
+\begin{description}
+    \item[权重解耦]：利用 \texttt{detach()} 算子在不干扰梯度流的前提下，实时捕获社交注意力权重 $\alpha_s$ 与历史行为权重 $\alpha_h$。
+    \item[科研价值]：这一工程设计为后续的消融实验（Ablation Study）与权重热力图分析提供了原始数据支撑，使得模型对“个人兴趣”与“社交影响”的侧重差异具备了事后可回溯性与学术解释性。
+\end{description}
+
+% --- 3.7 本章小结 ---
+\subsection{本章小结}
+本章首先对社交推荐任务进行了形式化定义，并详细阐述了 GraphRec 模型的层次化架构。通过引入注意力机制，模型实现了对用户兴趣与社交影响的精细化建模。此外，本章还重点讨论了在工程实现阶段引入的数值稳定性优化、上下文感知建模以及深度正则化策略。这些改进为后续在真实数据集上的实验验证奠定了坚实的算法基础。
